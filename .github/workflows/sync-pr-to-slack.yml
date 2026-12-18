@@ -1,0 +1,53 @@
+name: Sync pull requests to Slack Lists
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+      - closed
+      - ready_for_review
+      - converted_to_draft
+      - review_requested
+      - review_request_removed
+  pull_request_review:
+    types:
+      - submitted
+      - edited
+      - dismissed
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: slack-pr-sync-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Fork review events do not receive repository secrets; the scheduled run reconciles them.
+    if: github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # pull_request_target always checks out trusted base-branch code, never PR code.
+      - name: Check out trusted workflow code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Sync PR data
+        run: python3 .github/scripts/sync_pr_to_slack.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_LIST_ID: ${{ vars.SLACK_LIST_ID }}
+          SLACK_COLUMN_IDS_JSON: ${{ vars.SLACK_COLUMN_IDS_JSON }}
+          SLACK_STATUS_OPTION_IDS_JSON: ${{ vars.SLACK_STATUS_OPTION_IDS_JSON }}
