@@ -27,6 +27,7 @@ COLUMN_KEYS = (
 )
 DATE_COLUMNS = {"created_at", "updated_at"}
 NUMBER_COLUMNS = {"changed_files"}
+STATUS_VALUES = {"Open", "Draft", "Merged", "Closed"}
 
 
 def _request_json(url: str, token: str, payload: dict[str, Any], service: str) -> dict[str, Any]:
@@ -134,11 +135,15 @@ def _text_field(column_id: str, value: str) -> dict[str, Any]:
     return {"column_id": column_id, "rich_text": [block]}
 
 
-def _fields(values: dict[str, Any], columns: dict[str, str]) -> list[dict[str, Any]]:
+def _fields(
+    values: dict[str, Any], columns: dict[str, str], status_options: dict[str, str]
+) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for key in COLUMN_KEYS:
         value = values[key]
-        if key in DATE_COLUMNS:
+        if key == "state":
+            field = {"column_id": columns[key], "select": [status_options[value]]}
+        elif key in DATE_COLUMNS:
             field = {"column_id": columns[key], "date": [str(value)[:10]]}
         elif key in NUMBER_COLUMNS:
             field = {"column_id": columns[key], "number": [int(value)]}
@@ -247,12 +252,13 @@ def _sync_pull_request(
     slack_token: str,
     list_id: str,
     columns: dict[str, str],
+    status_options: dict[str, str],
     repository: str,
     number: int,
 ) -> None:
     reviews = _get_reviews(github_token, repository, number)
     values = _pull_values(github_token, repository, number, reviews)
-    fields = _fields(values, columns)
+    fields = _fields(values, columns, status_options)
     existing = _find_existing_item(_all_slack_items(slack_token, list_id), columns, repository, number)
     if existing:
         cells = [{"row_id": existing["id"], **field} for field in fields]
@@ -267,6 +273,13 @@ def _sync_pull_request(
         print(f"Created Slack List row for {repository}#{number}")
 
 
+def _required_env(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value:
+        raise RuntimeError(f"Required GitHub Actions setting is missing: {name}")
+    return value
+
+
 def _validate_columns(raw: str) -> dict[str, str]:
     columns = json.loads(raw)
     if not isinstance(columns, dict):
@@ -279,12 +292,20 @@ def _validate_columns(raw: str) -> dict[str, str]:
     return columns
 
 
+def _validate_status_options(raw: str) -> dict[str, str]:
+    options = json.loads(raw)
+    if not isinstance(options, dict) or any(not isinstance(options.get(value), str) for value in STATUS_VALUES):
+        raise RuntimeError("SLACK_STATUS_OPTION_IDS_JSON must map Open, Draft, Merged, and Closed to option IDs")
+    return options
+
+
 def main() -> None:
-    slack_token = os.environ["SLACK_BOT_TOKEN"]
-    github_token = os.environ["GITHUB_TOKEN"]
-    list_id = os.environ["SLACK_LIST_ID"]
-    columns = _validate_columns(os.environ["SLACK_COLUMN_IDS_JSON"])
-    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+    slack_token = _required_env("SLACK_BOT_TOKEN")
+    github_token = _required_env("GITHUB_TOKEN")
+    list_id = _required_env("SLACK_LIST_ID")
+    columns = _validate_columns(_required_env("SLACK_COLUMN_IDS_JSON"))
+    status_options = _validate_status_options(_required_env("SLACK_STATUS_OPTION_IDS_JSON"))
+    with open(_required_env("GITHUB_EVENT_PATH"), encoding="utf-8") as event_file:
         event = json.load(event_file)
     repository = event["repository"]["full_name"]
     pull = event.get("pull_request")
@@ -307,7 +328,9 @@ def main() -> None:
                 break
             page += 1
     for number in numbers:
-        _sync_pull_request(github_token, slack_token, list_id, columns, repository, number)
+        _sync_pull_request(
+            github_token, slack_token, list_id, columns, status_options, repository, number
+        )
 
 
 if __name__ == "__main__":
